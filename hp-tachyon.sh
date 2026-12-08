@@ -1270,6 +1270,17 @@ print_status_report() {
     fi
 }
 
+_get_lan_ip() {
+    _gli_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | head -n 1 || true)"
+    _gli_ip="${_gli_ip%%/*}"
+    if [ -z "$_gli_ip" ] && cmd_exists ip; then
+        _gli_ip="$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {print $2; exit}')"
+        _gli_ip="${_gli_ip%%/*}"
+    fi
+    [ -n "$_gli_ip" ] || _gli_ip="192.168.1.1"
+    printf '%s' "$_gli_ip"
+}
+
 preflight_audit() {
     step_banner "Предварительная диагностика и симуляция"
 
@@ -1330,8 +1341,9 @@ preflight_audit() {
     printf "  3. Оффлайн-установка tachyon-core (--scripts=no) и tachyon из /tmp, очистка кэша LuCI, включение и запуск Tachyon.\n"
     printf "  4. Проверка процесса tachyon, таблицы маршрутизации table 100, fw4 check и tachyon doctor; при любом сбое — автоматический откат к re:homeproxy.\n\n"
 
+    _pa_lan_ip="$(_get_lan_ip)"
     printf "${C_YELLOW}ВАЖНО:${C_RESET} Правила маршрутизации, подписки и прокси-узлы НЕ конвертируются автоматически.\n"
-    printf "После перехода на Tachyon их нужно задать вручную в панели http://<IP-роутера>:1680 (бэкап останется в %s/).\n\n" "$BACKUP_DIR"
+    printf "После перехода на Tachyon их нужно задать вручную в панели http://%s:1680 (бэкап останется в %s/).\n\n" "$_pa_lan_ip" "$BACKUP_DIR"
 
     return 0
 }
@@ -1451,9 +1463,7 @@ run_migration() {
 
     rm -rf "$STAGE_DIR" 2>/dev/null || true
 
-    _lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | head -n 1 || true)"
-    _lan_ip="${_lan_ip%%/*}"
-    [ -n "$_lan_ip" ] || _lan_ip="192.168.1.1"
+    _lan_ip="$(_get_lan_ip)"
 
     printf "\n${C_GREEN}${C_BOLD}Готово! Роутер переведён на Tachyon 2.0 (${TACHYON_TAG}, ядро ${CORE_TAG}).${C_RESET}\n"
     printf "  • Веб-панель Tachyon : http://%s:1680 (или в LuCI: Службы -> Tachyon)\n" "$_lan_ip"
