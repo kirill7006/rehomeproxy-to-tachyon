@@ -1,0 +1,6 @@
+*.log
+*.tmp
+*.qcow2
+*.img
+.DS_Store
+scratch/
