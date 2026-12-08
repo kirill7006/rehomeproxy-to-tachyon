@@ -428,7 +428,9 @@ _is_pkg_installed() {
 
 inspect_environment() {
     HP_PKG=""
-    if _is_pkg_installed luci-app-homeproxy; then
+    if _is_pkg_installed luci-app-re-homeproxy; then
+        HP_PKG="luci-app-re-homeproxy"
+    elif _is_pkg_installed luci-app-homeproxy; then
         HP_PKG="luci-app-homeproxy"
     elif _is_pkg_installed homeproxy; then
         HP_PKG="homeproxy"
