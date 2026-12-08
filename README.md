@@ -5,11 +5,11 @@
 **Безопасный интерактивный переключатель для роутеров на OpenWrt 25+**  
 Переводит стек `re:homeproxy` (`sing-box-extended` / `sing-box` / `hiddify-core`) на **Tachyon 2.0** без удаления старых пакетов, с минимальным простоем интернета и автоматическим откатом при любом сбое.
 
-![OpenWrt 25+](https://img.shields.io/badge/OpenWrt-25%2B_(apk%20%2F%20fw4)-00B5E2?style=flat-square&logo=openwrt&logoColor=white)
-![Tachyon 2.0](https://img.shields.io/badge/Tachyon-2.0-7C3AED?style=flat-square)
-![Netis NX62](https://img.shields.io/badge/Tested_Profile-Netis_NX62_(MT7986A)-10B981?style=flat-square)
-![POSIX sh](https://img.shields.io/badge/Shell-POSIX_sh_(BusyBox_ash)-4B5563?style=flat-square&logo=gnubash&logoColor=white)
-![License MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)
+[![OpenWrt 25+](https://img.shields.io/badge/OpenWrt-25%2B_(apk%20%2F%20fw4)-00B5E2?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org/)
+[![Tachyon 2.0](https://img.shields.io/badge/Tachyon-2.0-7C3AED?style=flat-square)](https://github.com/Dushnilin/tachyon)
+[![Netis NX62](https://img.shields.io/badge/Tested_Profile-Netis_NX62_(MT7986A)-10B981?style=flat-square)](#требования-и-особенности-netis-nx62)
+[![POSIX sh](https://img.shields.io/badge/Shell-POSIX_sh_(BusyBox_ash)-4B5563?style=flat-square&logo=gnubash&logoColor=white)](hp-tachyon.sh)
+[![License MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](LICENSE)
 
 [Быстрый старт](#быстрый-старт-одна-команда-по-ssh) •
 [Как это работает](#как-работает-скрипт) •
