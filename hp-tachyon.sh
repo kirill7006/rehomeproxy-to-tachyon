@@ -1,11 +1,11 @@
 #!/bin/sh
 # shellcheck shell=dash
-# Безопасное переключение с re:homeproxy (sing-box / hiddify-core) на Tachyon 2.0 для OpenWrt 25+
+# Безопасное переключение с HomeProxy / re:homeproxy (sing-box / sing-box-extended / hiddify-core) на Tachyon 2.0 для OpenWrt 25+
 # Репозиторий: https://github.com/kirill7006/rehomeproxy-to-tachyon
 
 set -u
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 TACHYON_REPO="Dushnilin/tachyon"
 CORE_REPO="Dushnilin/tachyon-core"
 
@@ -21,7 +21,7 @@ MODE="migrate"
 ASSUME_YES=0
 DRY_RUN=0
 BG_MODE=0
-CHANNEL="stable"
+CHANNEL="auto"
 EDITION="full"
 EDITION_EXPLICIT=0
 TAG_REQUESTED=""
@@ -46,9 +46,14 @@ MEM_AVAIL_MB=0
 HAS_CURL=0
 HAS_SHA256=0
 
+HP_LABEL="HomeProxy"
 HP_PKG=""
 CORE_PKG=""
 HP_MIXED_PORT="5330"
+HP_TUN_NAME="singtun0"
+HP_TABLE_MARK="100"
+HP_TPROXY_MARK="101"
+HP_TUN_MARK="102"
 HP_PROXY_ALIVE=0
 HAS_ADGUARD=0
 FLOW_OFFLOAD=0
@@ -133,7 +138,7 @@ init_log() {
 
 usage() {
     cat <<'EOF'
-hp-tachyon — безопасный установщик и переключатель re:homeproxy <-> Tachyon 2.0 (OpenWrt 25+)
+hp-tachyon — безопасный установщик и переключатель HomeProxy / re:homeproxy <-> Tachyon 2.0 (OpenWrt 25+)
 
 Использование:
   sh hp-tachyon.sh [параметры]
@@ -141,18 +146,19 @@ hp-tachyon — безопасный установщик и переключат
 Основные режимы:
   (без флагов)         Показать диагностику, план 4 этапов и спросить подтверждение
   -n, --dry-run        Только симуляция (Dry-Run): проверить роутер, место, сервисы и релизы
-                       без остановки re:homeproxy и без изменений на диске
+                       без остановки HomeProxy / re:homeproxy и без изменений на диске
   -y, --yes            Выполнить переключение без интерактивного подтверждения
       --bg             Запустить переключение в фоне (nohup/HUP-safe), чтобы обрыв SSH не прервал
                        процесс; лог пишется в /tmp/hp-tachyon.log
-      --status         Показать текущее состояние re:homeproxy, Tachyon, Flash, RAM и маршрутизации
-      --rollback       Вернуть re:homeproxy: аккуратно остановить Tachyon и запустить re:homeproxy
+      --status         Показать текущее состояние HomeProxy / re:homeproxy, Tachyon, Flash, RAM и сети
+      --rollback       Вернуть HomeProxy / re:homeproxy: остановить Tachyon и запустить старый стек
       --use-tachyon    Переключиться обратно на уже установленный Tachyon 2.0
 
 Параметры версии и загрузки:
-      --channel <ch>   Канал Tachyon: stable (по умолчанию) или beta
+      --channel <ch>   Канал Tachyon: auto (по умолчанию — стабильный v2.x, либо актуальный beta v2.x),
+                       stable (строго без beta/rc) или beta
       --prerelease     То же, что --channel beta
-      --tag <tag>      Установить конкретный тег Tachyon (например, v2.0.1 или v2.0.2-beta.1)
+      --tag <tag>      Установить конкретный тег Tachyon (например, v2.0.1 или v2.0.2-beta.8)
       --core-tag <tag> Указать конкретный тег tachyon-core (по умолчанию последний)
       --light          Установить облегчённую сборку _light (экономит ~15 МБ Flash)
       --full           Установить полную сборку (по умолчанию)
@@ -191,10 +197,10 @@ parse_args() {
                 ;;
             --channel)
                 shift
-                [ $# -gt 0 ] || { err "Флаг --channel требует значение: stable или beta"; exit 1; }
+                [ $# -gt 0 ] || { err "Флаг --channel требует значение: auto, stable или beta"; exit 1; }
                 case "$1" in
-                    stable|beta) CHANNEL="$1" ;;
-                    *) err "Неизвестный канал '$1'. Допустимо: stable, beta"; exit 1 ;;
+                    auto|stable|beta) CHANNEL="$1" ;;
+                    *) err "Неизвестный канал '$1'. Допустимо: auto, stable, beta"; exit 1 ;;
                 esac
                 ;;
             --prerelease|--beta)
@@ -428,8 +434,10 @@ _is_pkg_installed() {
 
 inspect_environment() {
     HP_PKG=""
+    HP_LABEL="HomeProxy"
     if _is_pkg_installed luci-app-re-homeproxy; then
         HP_PKG="luci-app-re-homeproxy"
+        HP_LABEL="re:homeproxy"
     elif _is_pkg_installed luci-app-homeproxy; then
         HP_PKG="luci-app-homeproxy"
     elif _is_pkg_installed homeproxy; then
@@ -437,12 +445,15 @@ inspect_environment() {
     elif [ -x /etc/init.d/homeproxy ]; then
         HP_PKG="homeproxy-init"
     fi
+    [ -f /usr/share/homeproxy/scripts/core_mgmt.uc ] && HP_LABEL="re:homeproxy"
 
     CORE_PKG=""
     if _is_pkg_installed sing-box-extended; then
         CORE_PKG="sing-box-extended"
     elif _is_pkg_installed sing-box; then
         CORE_PKG="sing-box"
+    elif _is_pkg_installed sing-box-tiny; then
+        CORE_PKG="sing-box-tiny"
     elif _is_pkg_installed hiddify-core; then
         CORE_PKG="hiddify-core"
     elif cmd_exists hiddify-core; then
@@ -458,6 +469,21 @@ inspect_environment() {
         ''|*[!0-9]*) HP_MIXED_PORT="5330" ;;
         *) HP_MIXED_PORT="$_ie_mp" ;;
     esac
+
+    _ie_tun="$(uci -q get homeproxy.infra.tun_name 2>/dev/null || true)"
+    case "$_ie_tun" in
+        ''|*[!A-Za-z0-9_.-]*) HP_TUN_NAME="singtun0" ;;
+        *) HP_TUN_NAME="$_ie_tun" ;;
+    esac
+
+    _ie_tm="$(uci -q get homeproxy.infra.table_mark 2>/dev/null || true)"
+    case "$_ie_tm" in ''|*[!0-9]*) HP_TABLE_MARK="100" ;; *) HP_TABLE_MARK="$_ie_tm" ;; esac
+
+    _ie_tp="$(uci -q get homeproxy.infra.tproxy_mark 2>/dev/null || true)"
+    case "$_ie_tp" in ''|*[!0-9]*) HP_TPROXY_MARK="101" ;; *) HP_TPROXY_MARK="$_ie_tp" ;; esac
+
+    _ie_tmk="$(uci -q get homeproxy.infra.tun_mark 2>/dev/null || true)"
+    case "$_ie_tmk" in ''|*[!0-9]*) HP_TUN_MARK="102" ;; *) HP_TUN_MARK="$_ie_tmk" ;; esac
 
     HP_PROXY_ALIVE=0
     if _hp_core_running; then
@@ -596,27 +622,71 @@ _extract_latest_tag_from_json() {
         sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
 }
 
-# Для --channel beta берём первый (новейший) не-draft релиз v2.* из /releases
-_extract_beta_v2_tag_from_json() {
-    tr ',{}' '\n\n\n' < "$1" 2>/dev/null | awk '
-        /"tag_name"[ \t]*:/ {
-            tag=$0
-            sub(/.*"tag_name"[ \t]*:[ \t]*"/, "", tag)
-            sub(/".*/, "", tag)
-            next
+_is_v2_tag() {
+    _ivt_v="${1#v}"
+    _ivt_v="${_ivt_v#V}"
+    case "$_ivt_v" in
+        [2-9].*|[1-9][0-9].*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_is_prerelease_tag() {
+    case "$1" in
+        *-*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_extract_non_draft_tags_from_json() {
+    tr ',' '\n' < "$1" 2>/dev/null | awk '
+    function flush_rel() {
+        if (tag != "" && draft != 1) {
+            print tag
         }
-        /"draft"[ \t]*:[ \t]*false/ {
-            if (tag ~ /^v2\./) {
-                print tag
-                exit
-            }
+        tag = ""; draft = 0
+    }
+    {
+        if ($0 ~ /"draft"[[:space:]]*:[[:space:]]*true/) draft = 1
+        if (match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+            s = substr($0, RSTART, RLENGTH)
+            sub(/^.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", s)
+            sub(/".*$/, "", s)
+            tag = s
         }
+        if ($0 ~ /"published_at"[[:space:]]*:/) {
+            flush_rel()
+        }
+    }
+    END { flush_rel() }
     ' 2>/dev/null
 }
 
-_fallback_tag_from_atom() {
+_pick_best_v2_tag() {
+    _pbv_tags="$1"
+    _pbv_first_pre=""
+    for _pbv_t in $_pbv_tags; do
+        _is_v2_tag "$_pbv_t" || continue
+        if [ "$CHANNEL" = "beta" ]; then
+            printf '%s' "$_pbv_t"
+            return 0
+        fi
+        if _is_prerelease_tag "$_pbv_t"; then
+            [ -n "$_pbv_first_pre" ] || _pbv_first_pre="$_pbv_t"
+        else
+            printf '%s' "$_pbv_t"
+            return 0
+        fi
+    done
+    if [ "$CHANNEL" = "auto" ] && [ -n "$_pbv_first_pre" ]; then
+        printf '%s' "$_pbv_first_pre"
+        return 0
+    fi
+    return 1
+}
+
+_fallback_tags_from_atom() {
     _fta_repo="$1"
-    _fta_want_beta="${2:-0}"
     _fta_tmp="$STAGE_DIR/releases.atom.$$"
     mkdir -p "$STAGE_DIR"
     if ! download_gh_url "https://github.com/${_fta_repo}/releases.atom" "$_fta_tmp" 20; then
@@ -625,57 +695,56 @@ _fallback_tag_from_atom() {
     fi
     _fta_tags="$(sed -n 's|.*/releases/tag/\([^"<>]*\)".*|\1|p' "$_fta_tmp" 2>/dev/null)"
     rm -f "$_fta_tmp" 2>/dev/null || true
-    for _fta_t in $_fta_tags; do
-        case "$_fta_repo" in
-            *tachyon-core*)
-                printf '%s' "$_fta_t"
-                return 0
-                ;;
-            *)
-                case "$_fta_t" in
-                    v2.*)
-                        if [ "$_fta_want_beta" -eq 1 ]; then
-                            printf '%s' "$_fta_t"
-                            return 0
-                        else
-                            case "$_fta_t" in
-                                *-* ) continue ;;
-                                * ) printf '%s' "$_fta_t"; return 0 ;;
-                            esac
-                        fi
-                        ;;
-                esac
-                ;;
-        esac
-    done
-    return 1
+    [ -n "$_fta_tags" ] || return 1
+    printf '%s\n' "$_fta_tags"
 }
 
 resolve_releases() {
     mkdir -p "$STAGE_DIR"
+    TACHYON_TAG=""
+    CORE_TAG=""
 
-    # 1. Тег основного пакета Tachyon
+    # 1. Тег основного пакета Tachyon (только ветка v2.*)
     if [ -n "$TAG_REQUESTED" ]; then
         TACHYON_TAG="$TAG_REQUESTED"
     else
         _rr_json="$STAGE_DIR/tachyon-release.json"
-        if [ "$CHANNEL" = "beta" ]; then
-            if fetch_api_json "https://api.github.com/repos/${TACHYON_REPO}/releases?per_page=20" "$_rr_json"; then
-                TACHYON_TAG="$(_extract_beta_v2_tag_from_json "$_rr_json")"
-            fi
-            [ -n "$TACHYON_TAG" ] || TACHYON_TAG="$(_fallback_tag_from_atom "$TACHYON_REPO" 1 || true)"
-        else
+        if [ "$CHANNEL" != "beta" ]; then
             if fetch_api_json "https://api.github.com/repos/${TACHYON_REPO}/releases/latest" "$_rr_json"; then
-                TACHYON_TAG="$(_extract_latest_tag_from_json "$_rr_json")"
+                _rr_latest="$(_extract_latest_tag_from_json "$_rr_json")"
+                if [ -n "$_rr_latest" ] && _is_v2_tag "$_rr_latest"; then
+                    TACHYON_TAG="$_rr_latest"
+                fi
             fi
-            [ -n "$TACHYON_TAG" ] || TACHYON_TAG="$(_fallback_tag_from_atom "$TACHYON_REPO" 0 || true)"
+        fi
+
+        if [ -z "$TACHYON_TAG" ]; then
+            _rr_tags=""
+            if fetch_api_json "https://api.github.com/repos/${TACHYON_REPO}/releases?per_page=100" "$_rr_json"; then
+                _rr_tags="$(_extract_non_draft_tags_from_json "$_rr_json" || true)"
+            fi
+            if [ -z "$_rr_tags" ]; then
+                _rr_tags="$(_fallback_tags_from_atom "$TACHYON_REPO" || true)"
+            fi
+            if [ -n "$_rr_tags" ]; then
+                TACHYON_TAG="$(_pick_best_v2_tag "$_rr_tags" || true)"
+            fi
         fi
     fi
 
     if [ -z "$TACHYON_TAG" ]; then
-        err "Не удалось получить версию Tachyon из GitHub (${TACHYON_REPO}). Проверьте интернет или --mirror / --proxy."
+        if [ "$CHANNEL" = "stable" ]; then
+            err "Стабильный релиз Tachyon 2.x сейчас не найден среди опубликованных (попробуйте --channel auto или --channel beta)."
+        else
+            err "Не удалось получить версию Tachyon 2.x из GitHub (${TACHYON_REPO}). Проверьте интернет или --mirror / --proxy."
+        fi
         return 1
     fi
+    case "$TACHYON_TAG" in
+        v*) ;;
+        V*) TACHYON_TAG="v${TACHYON_TAG#V}" ;;
+        *)  TACHYON_TAG="v${TACHYON_TAG}" ;;
+    esac
     TACHYON_VER="${TACHYON_TAG#v}"
 
     # 2. Тег ядра tachyon-core
@@ -686,7 +755,9 @@ resolve_releases() {
         if fetch_api_json "https://api.github.com/repos/${CORE_REPO}/releases/latest" "$_rr_cjson"; then
             CORE_TAG="$(_extract_latest_tag_from_json "$_rr_cjson")"
         fi
-        [ -n "$CORE_TAG" ] || CORE_TAG="$(_fallback_tag_from_atom "$CORE_REPO" 0 || true)"
+        if [ -z "$CORE_TAG" ]; then
+            CORE_TAG="$(_fallback_tags_from_atom "$CORE_REPO" 2>/dev/null | head -n 1 || true)"
+        fi
     fi
 
     if [ -z "$CORE_TAG" ]; then
@@ -827,7 +898,7 @@ EOF
 }
 
 stop_rehomeproxy_stack() {
-    info "Остановка и отключение автозапуска re:homeproxy и сопутствующих служб..."
+    info "Остановка и отключение автозапуска ${HP_LABEL} и сопутствующих служб..."
 
     if [ -x /etc/init.d/homeproxy ]; then
         /etc/init.d/homeproxy stop >>"$LOG_FILE" 2>&1 || true
@@ -844,11 +915,21 @@ stop_rehomeproxy_stack() {
     sleep 1
     killall -9 hiddify-core sing-box sing-box-extended nfqws2 nfqws ciadpi byedpi 2>/dev/null || true
 
-    if ip link show singtun0 >/dev/null 2>&1; then
-        ip link set singtun0 down 2>/dev/null || true
-        ip tuntap del mode tun name singtun0 2>/dev/null || true
-        ip link del singtun0 2>/dev/null || true
-    fi
+    _srs_tun_list="singtun0"
+    [ -n "$HP_TUN_NAME" ] && [ "$HP_TUN_NAME" != "singtun0" ] && _srs_tun_list="${HP_TUN_NAME} singtun0"
+    for _srs_tun in $_srs_tun_list; do
+        if ip link show "$_srs_tun" >/dev/null 2>&1; then
+            ip link set "$_srs_tun" down 2>/dev/null || true
+            ip tuntap del mode tun name "$_srs_tun" 2>/dev/null || true
+            ip link del "$_srs_tun" 2>/dev/null || true
+        fi
+    done
+
+    # Подчищаем возможные остаточные правила маршрутизации HomeProxy / re:homeproxy
+    ip rule del fwmark "$HP_TPROXY_MARK" table "$HP_TABLE_MARK" 2>/dev/null || true
+    ip rule del fwmark "$HP_TUN_MARK" lookup "$HP_TABLE_MARK" 2>/dev/null || true
+    ip -6 rule del fwmark "$HP_TPROXY_MARK" table "$HP_TABLE_MARK" 2>/dev/null || true
+    ip -6 rule del fwmark "$HP_TUN_MARK" lookup "$HP_TABLE_MARK" 2>/dev/null || true
 
     # Удаляем drop-in правила dnsmasq от homeproxy (OpenWrt 25.12 использует /tmp/dnsmasq.<cfg>.d/)
     rm -rf /tmp/dnsmasq*.d/dnsmasq-homeproxy.conf /tmp/dnsmasq*.d/dnsmasq-homeproxy.d \
@@ -871,7 +952,7 @@ stop_rehomeproxy_stack() {
         /etc/init.d/dnsmasq restart >>"$LOG_FILE" 2>&1 || true
     fi
 
-    ok "Стек re:homeproxy остановлен и выключен из автозапуска (пакеты и конфиги сохранены)."
+    ok "Стек ${HP_LABEL} остановлен и выключен из автозапуска (пакеты и конфиги сохранены)."
 }
 
 stop_tachyon_stack() {
@@ -894,7 +975,7 @@ stop_tachyon_stack() {
 }
 
 start_rehomeproxy_stack() {
-    info "Возврат конфигураций firewall/init и запуск re:homeproxy..."
+    info "Возврат конфигураций firewall/init и запуск ${HP_LABEL}..."
 
     # Загрузим исходное состояние, если сохранялось
     ORIG_HP_INIT_ENABLED=1
@@ -952,6 +1033,7 @@ start_rehomeproxy_stack() {
         return 1
     fi
 
+    mkdir -p /var/run/homeproxy 2>/dev/null || true
     [ "$ORIG_HP_INIT_ENABLED" = "1" ] && /etc/init.d/homeproxy enable >>"$LOG_FILE" 2>&1 || true
     /etc/init.d/homeproxy restart >>"$LOG_FILE" 2>&1 || /etc/init.d/homeproxy start >>"$LOG_FILE" 2>&1 || true
 
@@ -963,7 +1045,7 @@ start_rehomeproxy_stack() {
     _wait=0
     while [ "$_wait" -lt 10 ]; do
         if _hp_core_running; then
-            ok "re:homeproxy успешно запущен и активен."
+            ok "${HP_LABEL} успешно запущен и активен."
             return 0
         fi
         sleep 1
@@ -975,7 +1057,7 @@ start_rehomeproxy_stack() {
 }
 
 do_rollback() {
-    step_banner "Откат к re:homeproxy"
+    step_banner "Откат к ${HP_LABEL}"
     stop_tachyon_stack
     start_rehomeproxy_stack
 }
@@ -1236,7 +1318,7 @@ print_status_report() {
     printf "OpenWrt / Арх.   : %s / %s\n" "${OPENWRT_RELEASE:-unknown}" "${ARCH:-unknown}"
     printf "Свободно Flash   : %s МБ (раздел %s)\n" "$OVERLAY_FREE_MB" "${OVERLAY_MOUNT:-/}"
     printf "Свободно /tmp    : %s МБ | Доступно RAM: %s МБ\n" "$TMP_FREE_MB" "$MEM_AVAIL_MB"
-    printf "re:homeproxy     : %s (ядро: %s, смешанный порт: %s)\n" "${HP_PKG:-не установлен}" "${CORE_PKG:-нет}" "$HP_MIXED_PORT"
+    printf "%-16s : %s (ядро: %s, смешанный порт: %s)\n" "$HP_LABEL" "${HP_PKG:-не установлен}" "${CORE_PKG:-нет}" "$HP_MIXED_PORT"
 
     _psr_hp_run="остановлен"
     if _hp_core_running; then
@@ -1256,9 +1338,9 @@ print_status_report() {
     _psr_t100="нет"
     ip route show table 100 2>/dev/null | grep -q 'local' && _psr_t100="активна"
     _psr_tun="нет"
-    ip link show singtun0 >/dev/null 2>&1 && _psr_tun="поднят"
-    printf "Сеть             : table 100=%s | singtun0=%s | FlowOffload=%s (HW=%s) | AdGuardHome=%s\n" \
-        "$_psr_t100" "$_psr_tun" "$FLOW_OFFLOAD" "$FLOW_OFFLOAD_HW" "$HAS_ADGUARD"
+    ip link show "${HP_TUN_NAME:-singtun0}" >/dev/null 2>&1 && _psr_tun="поднят"
+    printf "Сеть             : table 100=%s | %s=%s | FlowOffload=%s (HW=%s) | AdGuardHome=%s\n" \
+        "$_psr_t100" "${HP_TUN_NAME:-singtun0}" "$_psr_tun" "$FLOW_OFFLOAD" "$FLOW_OFFLOAD_HW" "$HAS_ADGUARD"
 
     if [ -d "$BACKUP_DIR" ]; then
         printf "Бэкап            : %s\n" "$BACKUP_DIR"
@@ -1312,7 +1394,7 @@ preflight_audit() {
         if [ "$EDITION" = "full" ] && [ "$OVERLAY_FREE_MB" -ge "$MIN_FREE_LIGHT_MB" ]; then
             warn "Совет: запустите с флагом --light (требуется от ${MIN_FREE_LIGHT_MB} МБ)."
         else
-            warn "Освободите место вручную (скрипт не удаляет re:homeproxy для сохранения возможности отката)."
+            warn "Освободите место вручную (скрипт не удаляет ${HP_LABEL} для сохранения возможности отката)."
         fi
         return 1
     fi
@@ -1321,7 +1403,7 @@ preflight_audit() {
         return 1
     fi
 
-    info "Текущий стек: ${HP_PKG:-не найден} | ядро: ${CORE_PKG:-нет} | прокси ${HP_MIXED_PORT}: $([ "$HP_PROXY_ALIVE" -eq 1 ] && echo 'отвечает' || echo 'не используется/не отвечает')"
+    info "Текущий стек: ${HP_LABEL} (${HP_PKG:-не найден}) | ядро: ${CORE_PKG:-нет} | прокси ${HP_MIXED_PORT}: $([ "$HP_PROXY_ALIVE" -eq 1 ] && echo 'отвечает' || echo 'не используется/не отвечает')"
 
     if [ "$FLOW_OFFLOAD_HW" -eq 1 ] || [ "$FLOW_OFFLOAD" -eq 1 ]; then
         ok "Обнаружен Flow Offloading (SW=${FLOW_OFFLOAD}, HW=${FLOW_OFFLOAD_HW}). Tachyon автоматически добавит исключение для TPROXY."
@@ -1336,10 +1418,10 @@ preflight_audit() {
     ok "К установке намечены: ${APP_ASSET} (${TACHYON_TAG}) и ${CORE_ASSET} (${CORE_TAG})"
 
     printf "\nПлан безопасного переключения (4 этапа):\n"
-    printf "  1. Доустановка системных пакетов (если не хватает), скачивание %s и %s в /tmp с проверкой SHA-256 — интернет через re:homeproxy ещё работает.\n" "$CORE_ASSET" "$APP_ASSET"
-    printf "  2. Сохранение резервной копии конфигов в %s/ и мягкая остановка+отключение re:homeproxy (без удаления пакетов!), очистка dnsmasq-homeproxy и singtun0.\n" "$BACKUP_DIR"
+    printf "  1. Доустановка системных пакетов (если не хватает), скачивание %s и %s в /tmp с проверкой SHA-256 — интернет через %s ещё работает.\n" "$CORE_ASSET" "$APP_ASSET" "$HP_LABEL"
+    printf "  2. Сохранение резервной копии конфигов в %s/ и мягкая остановка+отключение %s (без удаления пакетов!), очистка dnsmasq-homeproxy и %s.\n" "$BACKUP_DIR" "$HP_LABEL" "${HP_TUN_NAME:-singtun0}"
     printf "  3. Оффлайн-установка tachyon-core (--scripts=no) и tachyon из /tmp, очистка кэша LuCI, включение и запуск Tachyon.\n"
-    printf "  4. Проверка процесса tachyon, таблицы маршрутизации table 100, fw4 check и tachyon doctor; при любом сбое — автоматический откат к re:homeproxy.\n\n"
+    printf "  4. Проверка процесса tachyon, таблицы маршрутизации table 100, fw4 check и tachyon doctor; при любом сбое — автоматический откат к %s.\n\n" "$HP_LABEL"
 
     _pa_lan_ip="$(_get_lan_ip)"
     printf "${C_YELLOW}ВАЖНО:${C_RESET} Правила маршрутизации, подписки и прокси-узлы НЕ конвертируются автоматически.\n"
@@ -1376,16 +1458,16 @@ run_use_tachyon() {
     info "Включение и запуск Tachyon 2.0..."
     /etc/init.d/tachyon enable >>"$LOG_FILE" 2>&1 || true
     /etc/init.d/tachyon restart >>"$LOG_FILE" 2>&1 || {
-        err "Не удалось запустить Tachyon. Выполняем откат к re:homeproxy..."
+        err "Не удалось запустить Tachyon. Выполняем откат к ${HP_LABEL}..."
         do_rollback
         return 1
     }
     if ! verify_tachyon_health; then
-        err "Проверка здоровья Tachyon не пройдена! Запускаем откат к re:homeproxy..."
+        err "Проверка здоровья Tachyon не пройдена! Запускаем откат к ${HP_LABEL}..."
         do_rollback
         return 1
     fi
-    ok "Роутер снова работает через Tachyon 2.0 (re:homeproxy остановлен и сохранён)."
+    ok "Роутер снова работает через Tachyon 2.0 (${HP_LABEL} остановлен и сохранён)."
     return 0
 }
 
@@ -1431,17 +1513,17 @@ run_migration() {
 
     step_banner "Этап 1/4: Подготовка зависимостей и загрузка APK в /tmp"
     ensure_apk_deps || {
-        err "Подготовка пакетов не удалась; re:homeproxy продолжает работать без изменений."
+        err "Подготовка пакетов не удалась; ${HP_LABEL} продолжает работать без изменений."
         return 1
     }
     stage_tachyon_apks || {
-        err "Загрузка пакетов Tachyon не удалась; re:homeproxy продолжает работать без изменений."
+        err "Загрузка пакетов Tachyon не удалась; ${HP_LABEL} продолжает работать без изменений."
         rm -rf "$STAGE_DIR" 2>/dev/null || true
         return 1
     }
     ok "Этап 1/4 завершён: все APK скачаны и проверены по SHA-256."
 
-    step_banner "Этап 2/4: Бэкап конфигов и мягкая остановка re:homeproxy"
+    step_banner "Этап 2/4: Бэкап конфигов и мягкая остановка ${HP_LABEL}"
     save_backup_and_state
     stop_rehomeproxy_stack
 
@@ -1467,9 +1549,9 @@ run_migration() {
 
     printf "\n${C_GREEN}${C_BOLD}Готово! Роутер переведён на Tachyon 2.0 (${TACHYON_TAG}, ядро ${CORE_TAG}).${C_RESET}\n"
     printf "  • Веб-панель Tachyon : http://%s:1680 (или в LuCI: Службы -> Tachyon)\n" "$_lan_ip"
-    printf "  • Бэкап re:homeproxy : %s/\n" "$BACKUP_DIR"
+    printf "  • Бэкап %-12s : %s/\n" "$HP_LABEL" "$BACKUP_DIR"
     printf "  • Лог установки      : %s\n" "$LOG_FILE"
-    printf "  • Вернуть re:homeproxy одной командой: sh %s --rollback\n\n" "${0:-hp-tachyon.sh}"
+    printf "  • Вернуть %-10s одной командой: sh %s --rollback\n\n" "$HP_LABEL" "${0:-hp-tachyon.sh}"
     printf "${C_YELLOW}Напоминание:${C_RESET} Откройте панель Tachyon и заново добавьте подписки, узлы и правила маршрутизации.\n"
     return 0
 }
@@ -1495,6 +1577,8 @@ main() {
             ;;
         rollback)
             check_openwrt_25 || exit 1
+            detect_board_and_resources
+            inspect_environment
             do_rollback
             ;;
         use-tachyon)

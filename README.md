@@ -1,9 +1,9 @@
 <div align="center">
 
-# `re:homeproxy` → **Tachyon 2.0**
+# `HomeProxy` / `re:homeproxy` → **Tachyon 2.0**
 
 **Безопасный интерактивный переключатель для роутеров на OpenWrt 25+**  
-Переводит стек `re:homeproxy` (`sing-box-extended` / `sing-box` / `hiddify-core`) на **Tachyon 2.0** без удаления старых пакетов, с минимальным простоем интернета и автоматическим откатом при любом сбое.
+Переводит классический **`HomeProxy`** (`luci-app-homeproxy`, `sing-box` / `sing-box-tiny`, режимы `tun` и `redirect_tproxy`) и **`re:homeproxy`** (`luci-app-re-homeproxy`, `sing-box-extended` / `hiddify-core`) на **Tachyon 2.0** без удаления старых пакетов, с минимальным простоем интернета и автоматическим откатом при любом сбое.
 
 [![OpenWrt 25+](https://img.shields.io/badge/OpenWrt-25%2B_(apk%20%2F%20fw4)-00B5E2?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org/)
 [![Tachyon 2.0](https://img.shields.io/badge/Tachyon-2.0-7C3AED?style=flat-square)](https://github.com/Dushnilin/tachyon)
@@ -35,19 +35,19 @@
 
 ```mermaid
 flowchart LR
-    Pre["0. Диагностика (--dry-run)<br/>OpenWrt 25+, Flash /overlay, RAM, GitHub"] --> S1["1. Подготовка в /tmp<br/>apk-зависимости + APK + SHA-256<br/>(интернет через re:homeproxy работает)"]
+    Pre["0. Диагностика (--dry-run)<br/>OpenWrt 25+, Flash /overlay, RAM, GitHub"] --> S1["1. Подготовка в /tmp<br/>apk-зависимости + APK + SHA-256<br/>(текущий прокси ещё работает)"]
     S1 --> S2["2. Бэкап и мягкий стоп<br/>/root/homeproxy-backup/<br/>Стоп без удаления пакетов"]
     S2 --> S3["3. Оффлайн-установка<br/>tachyon-core + tachyon из /tmp<br/>Очистка кэша LuCI + запуск"]
     S3 --> S4{"4. Проверка здоровья<br/>tachyon, table 100, fw4,<br/>tachyon doctor"}
     S4 -- "Все проверки OK" --> Done["Готово: Tachyon 2.0 активен"]
-    S4 -- "Любой сбой" --> Roll["Автооткат к re:homeproxy"]
+    S4 -- "Любой сбой" --> Roll["Автооткат к HomeProxy / re:homeproxy"]
 ```
 
-1. **Предварительная проверка и симуляция (`--dry-run` перед стартом):** проверяет OpenWrt `25+` (`apk`, `fw4`), архитектуру, свободное место во Flash (`/overlay`) и `/tmp`, RAM, наличие `re:homeproxy` (`luci-app-re-homeproxy`), ядра (`sing-box-extended` / `hiddify-core`), `AdGuard Home`, `Flow Offloading` и доступность релизов Tachyon на GitHub.
-2. **Этап 1/4 — без обрыва интернета:** пока `re:homeproxy` ещё работает, доустанавливает недостающие зависимости через `apk`, скачивает `tachyon-core` и `tachyon` в `/tmp` (напрямую, через локальный mixed-порт `re:homeproxy` или через зеркала GitHub) и сверяет контрольные суммы `SHA-256`.
-3. **Этап 2/4 — бэкап и мягкая остановка:** сохраняет конфиги и состояние в `/root/homeproxy-backup/`, останавливает и убирает из автозапуска `homeproxy`, `sing-box`, `sing-box-extended`, `hiddify-core`, `zapret2`, `ciadpi`, очищает интерфейс `singtun0` и временные правила `dnsmasq`. **Сами пакеты и конфиги `re:homeproxy` не удаляются.**
+1. **Предварительная проверка и симуляция (`--dry-run` перед стартом):** проверяет OpenWrt `25+` (`apk`, `fw4`), архитектуру, свободное место во Flash (`/overlay`) и `/tmp`, RAM, распознаёт **HomeProxy** (`luci-app-homeproxy`) или **re:homeproxy** (`luci-app-re-homeproxy`), ядро (`sing-box` / `sing-box-tiny` / `sing-box-extended` / `hiddify-core`), режим `tun` / `redirect_tproxy`, `AdGuard Home`, `Flow Offloading` и доступность релизов Tachyon `v2.x` на GitHub.
+2. **Этап 1/4 — без обрыва интернета:** пока `HomeProxy` / `re:homeproxy` ещё работает, доустанавливает недостающие зависимости через `apk`, скачивает `tachyon-core` и `tachyon` в `/tmp` (напрямую, через локальный mixed-порт или через зеркала GitHub) и сверяет контрольные суммы `SHA-256`.
+3. **Этап 2/4 — бэкап и мягкая остановка:** сохраняет конфиги и состояние в `/root/homeproxy-backup/`, останавливает и убирает из автозапуска `homeproxy`, `sing-box`, `sing-box-extended`, `hiddify-core`, `zapret2`, `ciadpi`, подчищает TUN-интерфейс (`singtun0` или заданный в `homeproxy.infra.tun_name`), `ip rule` маршрутизации и временные правила `dnsmasq`. **Сами пакеты и конфиги `HomeProxy` / `re:homeproxy` не удаляются.**
 4. **Этап 3/4 — оффлайн-установка:** устанавливает уже скачанные `.apk`-пакеты из `/tmp`, сбрасывает кэш LuCI и запускает Tachyon 2.0.
-5. **Этап 4/4 — контроль здоровья и автооткат:** ожидает готовности процессов `tachyon` и `tachyon-core`, таблицы маршрутизации `table 100`, таблицы `inet TachyonTable`, прохождения `fw4 check` и отчёта `tachyon doctor`. При любой ошибке скрипт **автоматически откатывается и запускает `re:homeproxy`**.
+5. **Этап 4/4 — контроль здоровья и автооткат:** ожидает готовности процессов `tachyon` и `tachyon-core`, таблицы маршрутизации `table 100`, таблицы `inet TachyonTable`, прохождения `fw4 check` и отчёта `tachyon doctor`. При любой ошибке скрипт **автоматически откатывается и поднимает ваш прежний стек**.
 
 ---
 
@@ -104,20 +104,21 @@ tail -f /tmp/hp-tachyon.log
 | Особенность | Что это значит при переключении |
 | :--- | :--- |
 | **Архитектура `aarch64_cortex-a53`** | Автоматически выбираются пакеты `aarch64` для Tachyon 2.0 |
-| **Память: 512 МБ RAM / 128 МБ SPI-NAND** | Один раздел `ubi` (~80–95 МБ полезного `/overlay` со сжатием **UBIFS**) вмещает `re:homeproxy` (`sing-box-extended`) и полную версию Tachyon одновременно без удаления старых пакетов |
+| **Память: 512 МБ RAM / 128 МБ SPI-NAND** | Один раздел `ubi` (~80–95 МБ полезного `/overlay` со сжатием **UBIFS**) вмещает `HomeProxy` / `re:homeproxy` (даже с `sing-box-extended`) и полную версию Tachyon одновременно без удаления старых пакетов |
 | **Hardware / Software Flow Offloading** | Вручную отключать ничего не нужно — Tachyon 2.0 сам добавляет исключение для `TPROXY`-трафика в `fw4` |
 
 ---
 
 ## Дополнительные параметры запуска
 
-По умолчанию устанавливается канал **`stable`** и полная редакция **`full`**. Поведение можно изменить флагами:
+По умолчанию устанавливается канал **`auto`** (выбирает стабильный релиз `v2.x`, а если стабильный релиз не опубликован — актуальный релиз ветки `v2.x`, автоматически отбрасывая старую ветку `1.x`) и полная редакция **`full`**. Поведение можно изменить флагами:
 
 | Флаг | Назначение |
 | :--- | :--- |
 | `--light` | Облегчённая сборка `_light` (экономит место на Flash) |
+| `--channel stable` | Ставить строго стабильный релиз `v2.x` без `beta`/`rc` |
 | `--channel beta` / `--prerelease` | Актуальный релиз ветки `v2.x` (включая pre-release) |
-| `--tag v2.0.1` | Указать конкретный тег Tachyon |
+| `--tag v2.0.2-beta.8` | Указать конкретный тег Tachyon |
 | `--mirror <url>` | Задать своё зеркало GitHub (например, `https://gh-proxy.org/`) |
 | `--proxy <url>` | Скачивать через указанный прокси (например, `http://127.0.0.1:5330`) |
 | `-y` / `--yes` | Выполнить переключение без интерактивного подтверждения |
@@ -131,20 +132,20 @@ tail -f /tmp/hp-tachyon.log
 | Задача | Команда |
 | :--- | :--- |
 | Показать статус служб, Flash, `table 100` и `tachyon doctor` | `sh /tmp/hp-tachyon.sh --status` |
-| **Вернуть `re:homeproxy`** (остановить Tachyon и включить старый стек) | `sh /tmp/hp-tachyon.sh --rollback` |
+| **Вернуть `HomeProxy` / `re:homeproxy`** (остановить Tachyon и включить старый стек) | `sh /tmp/hp-tachyon.sh --rollback` |
 | **Переключиться обратно на Tachyon** (когда он уже установлен) | `sh /tmp/hp-tachyon.sh --use-tachyon` |
 
 ---
 
 ## Что делать после перехода на Tachyon
 
-1. Откройте веб-интерфейс Tachyon: **`http://192.168.1.1:1680`** (или в **LuCI → Службы → Tachyon**).
-2. **Самостоятельно добавьте подписки / прокси-узлы и настройте правила маршрутизации**, так как правила из `re:homeproxy` автоматически не переносятся.
+1. Откройте веб-интерфейс Tachyon: **`http://192.168.1.1:1680`** *(или адрес роутера, который скрипт автоматически выведет в конце работы, а также раздел **LuCI → Службы → Tachyon**)*.
+2. **Самостоятельно добавьте подписки / прокси-узлы и настройте правила маршрутизации**, так как правила из `HomeProxy` / `re:homeproxy` автоматически не переносятся.
 3. Резервная копия ваших прежних конфигов сохранена в `/root/homeproxy-backup/` (`homeproxy.uci`, `configs-backup.tar.gz`, `state.env`).
 
 > [!NOTE]
 > - Если на роутере установлен **AdGuard Home**, проверьте совместимость DNS-перенаправления в настройках Tachyon.
-> - Для возврата на `re:homeproxy` в любой момент достаточно выполнить `sh /tmp/hp-tachyon.sh --rollback`.
+> - Для возврата на `HomeProxy` / `re:homeproxy` в любой момент достаточно выполнить `sh /tmp/hp-tachyon.sh --rollback`.
 
 ---
 
